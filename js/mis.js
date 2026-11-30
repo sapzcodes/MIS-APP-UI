@@ -2,6 +2,27 @@
    Login: none here. The Android shell adds the SAP login and sap-client to every /sap/* call.
    Mounted by controller/App.controller.js into <div id="misRoot">.
 
+   CHANGE LOG (30 Nov 2026):
+   1. Sales are GROSS again: sales returns are no longer subtracted anywhere (Sales Value / Sales Qty / YTD tiles, the monthly
+      chart, the Brand-wise tile, the popups and all totals).
+      Reason: a sales return can belong to goods sold in a previous month or year, so it must not reduce the current month
+      or the YTD sales. Consequence (accepted): Sales Value no longer ties to the P&L (zmm_cds_pl_summary total_sales_*),
+      because the P&L is net of credit memos.
+   2. The fix is in the BACKEND: CDS views ZI_MIS_SalesMonth and ZI_MIS_BrandSales (system abap-perfect-dev, client 500,
+      package ZFI_MIS, transport PSDK910956) now sum DocKind 'S' only. This file shows Qty / Value exactly as received, so no
+      totals calculation changed here. ReturnQty / ReturnValue are still fetched (they hold DocKind 'R' only) but are not
+      used in any total.
+   3. New flag CONFIG.DATA_NET_OF_RETURNS (false now) tells this file whether Qty / Value already have the returns taken out.
+      It only matters for the return memo rows that show when CONFIG.SHOW_RETURNS = true: with false, the Brand-wise popup
+      builds Gross Sales (= Value), Less: Sales Return and Net Sales (= Gross - Return) correctly for gross data.
+   HOW TO GET THE NET-OF-RETURNS LOGIC BACK (so the figures tie to the P&L again):
+   a) CDS ZI_MIS_SalesMonth AND ZI_MIS_BrandSales (both, always together, otherwise the brand rows stop adding up to the
+      Grand Total): in Qty and Value change "else 0 end" to "else s.Quantity * -1 end" and "else s.NetValue * -1 end".
+      The exact lines are written in the CHANGE NOTE (30.11.2026) at the top of both views. Activate both, same transport.
+   b) This file: set CONFIG.DATA_NET_OF_RETURNS = true (and CONFIG.SHOW_RETURNS = true if the return rows should be shown).
+   c) Check: SUM(Value) for company 1000, FY 2026-27 must equal zmm_cds_pl_summary total_sales_*.
+   The old (net) behaviour is described in CHANGE LOG 16 Nov 2026 below.
+
    CHANGE LOG (28 Nov 2026):
    1. Sales return is hidden from the UI for now: the memo rows in Month-wise Sales . FY Comparison (ytdModal) and the
       "Gross Sales" / "Less: Sales Return" rows in the Brand-wise popup (brandMatrix) are not drawn.
@@ -9,6 +30,7 @@
       The figures themselves are unchanged: all sales are still NET of returns (= P&L), and ReturnQty / ReturnValue
       are still fetched, so nothing needs to change in the CDS views.
       Reason: returns are not wanted on the screen for now.
+      (Superseded on 30 Nov 2026: the figures are gross now, see above.)
 
    CHANGE LOG (16 Nov 2026, later):
    1. Sales are now NET of sales returns everywhere on the main screen (Sales Value, Sales Qty and YTD tiles, the
@@ -103,7 +125,10 @@ sap.ui.define([], function () {
    ===================================================================== */
   const CONFIG = {
     ODATA_VERSION: "v4", // 'v2' -> d.results | 'v4' -> value
-    SHOW_RETURNS: false, // false = sales return rows are hidden in the popups (figures stay net of returns)
+    SHOW_RETURNS: false, // false = sales return rows are hidden in the popups; true = show them (see CHANGE LOG 30 Nov 2026)
+    DATA_NET_OF_RETURNS: false, // false = Qty / Value from the CDS are GROSS (DocKind S only, since 30.11.2026);
+    //                             true  = they are NET (sales minus returns, the 16.11.2026 logic). Must match the CDS views
+    //                             ZI_MIS_SalesMonth / ZI_MIS_BrandSales. Only used by the return memo rows of the popups.
     BASE_URL:
       "/sap/opu/odata4/sap/zsrvb_mis_report/srvd/sap/zsd_mis_report/0001", // overwritten from manifest dataSource "mainService"
     ENTITIES: {
@@ -117,7 +142,8 @@ sap.ui.define([], function () {
     // period = fiscal period number (1 = Apr ... 12 = Mar); bucket = B1...B5 (0-30 ... Above 120), debtors also B6 (advance + PDC)
     FIELDS: {
       companies: { code: "CompanyCode", name: "CompanyName" },
-      // Qty / Value are NET of sales returns; retQty / retValue are the returns on their own (popups only)
+      // Qty / Value are GROSS sales since 30.11.2026 (returns not subtracted); retQty / retValue are the returns on their own
+      // (not used in any total, shown in popups only when CONFIG.SHOW_RETURNS = true)
       sales: {
         co: "CompanyCode",
         fy: "FiscalYear",
@@ -212,8 +238,11 @@ sap.ui.define([], function () {
     return any ? s : null;
   };
 
-  /* a + b, null only when both are null (gross = net + returns) */
+  /* a + b, null only when both are null (gross = net + returns; used only when CONFIG.DATA_NET_OF_RETURNS = true) */
   const addN = (a, b) => (a == null && b == null ? null : (a || 0) + (b || 0));
+
+  /* a - b, null when a is null (net = gross - returns; used only when CONFIG.DATA_NET_OF_RETURNS = false) */
+  const subN = (a, b) => (a == null ? null : a - (b || 0));
 
   /* Fills derived totals */
   function finish(d, name) {
@@ -315,7 +344,7 @@ sap.ui.define([], function () {
     ]);
 
     const nulls = (n) => Array(n).fill(null);
-    // q / v = net of returns, rq / rv = the returns alone (shown in popups only)
+    // q / v = sales as received from the CDS (gross since 30.11.2026), rq / rv = the returns alone (popups only, never in a total)
     const salesArr = (fyv) => {
       const q = nulls(12),
         v = nulls(12),
@@ -551,7 +580,7 @@ sap.ui.define([], function () {
     $("crumb").textContent = `MIS Report · ${FULL[pi]} ${cyr}`;
 
     /* all three sales tiles open Month-wise Sales . FY Comparison (ACTIONS maps them to ytdModal).
-       Values are net of sales returns (= P&L sales); the returns alone are shown in the popups. */
+       Values are shown exactly as the CDS sends them: GROSS sales since 30.11.2026 (returns are not deducted). */
     $("kpis").innerHTML = `
     <div class="card kpi click" data-act="salesValue"><div class="lbl">Sales Value · ${lbl}</div>
       <div class="val">${money(cv)}<small>${u.label}</small></div>
@@ -617,7 +646,7 @@ sap.ui.define([], function () {
   /* Brand-wise card: only brands listed in ZMIS_BRAND_CFG (MainBrand = 'X') are shown, largest YTD value first;
      every other brand is grouped as "Others". The popup (brandMatrix) lists all brands.
      Fallback: if no brand is flagged at all (config table empty) every brand is listed.
-     Brand values and Grand Total are all net of sales returns, so the rows add up to the Grand Total. */
+     Brand values and Grand Total come from the same CDS rule (gross since 30.11.2026), so the rows add up to the Grand Total. */
   function renderBrands(d, fy, pi, u) {
     $("brandMeta").textContent =
       `${range(pi)} ${calYear(fy, pi)} · Qty in numbers · Value in ${u.name}`;
@@ -701,8 +730,8 @@ sap.ui.define([], function () {
   }
 
   /* Sales Value, Sales Qty and YTD tiles -> Month-wise Sales · FY Comparison (months are the column headings).
-     The qty / value blocks are net of returns (same as the tiles); the returns are listed separately below each block
-     only when CONFIG.SHOW_RETURNS is true. */
+     The qty / value blocks show the sales exactly as the tiles do (GROSS since 30.11.2026); the returns are listed
+     separately below each block only when CONFIG.SHOW_RETURNS is true. */
   function ytdModal() {
     const { d, fy, pi } = STATE,
       u = unitInfo(),
@@ -710,6 +739,9 @@ sap.ui.define([], function () {
     const py = `${+fy.slice(0, 4) - 1}-${+fy.slice(5) - 1}`;
     const num = (x) => (x == null ? "" : nfIN(x, 0));
     const val = (x) => (x == null ? "" : nfIN(x * u.f, u.dp));
+    const retNote = CONFIG.DATA_NET_OF_RETURNS
+      ? "already deducted"
+      : "not deducted";
 
     /* last = last month index that is shown and totalled (selected month for the current FY, 11 for the previous FY).
        cmp (current FY block only) = previous FY qty / value arrays, used for the Change % rows. */
@@ -733,8 +765,8 @@ sap.ui.define([], function () {
         (cmp ? chgRow("Change % - Qty", q, cmp.q) : "") +
         (cmp ? chgRow("Change % - Value", v, cmp.v) : "") +
         (CONFIG.SHOW_RETURNS
-          ? row("Sales return - Qty (already deducted)", rq, num, true) +
-            row("Sales return - Value (already deducted)", rv, val, true)
+          ? row(`Sales return - Qty (${retNote})`, rq, num, true) +
+            row(`Sales return - Value (${retNote})`, rv, val, true)
           : "") +
         "</table>"
       );
@@ -746,14 +778,16 @@ sap.ui.define([], function () {
       block(py, S.pq, S.pv, S.prq, S.prv, 11);
     openModal(
       "Month-wise Sales · FY Comparison",
-      `Qty in numbers · Value in ${u.name} · net of sales returns${CONFIG.SHOW_RETURNS ? ", returns listed separately" : ""} · current year on top`,
+      `Qty in numbers · Value in ${u.name} · ${CONFIG.DATA_NET_OF_RETURNS ? "net of sales returns" : "gross sales, returns not deducted"}${CONFIG.SHOW_RETURNS ? ", returns listed separately" : ""} · current year on top`,
       h,
     );
   }
 
   /* Brand-wise card -> month matrix with Qty + Value per month (ALL brands).
-     Brand rows are net of returns; below them (only when CONFIG.SHOW_RETURNS is true): Gross Sales, Less: Sales Return,
-     then the total row (= Grand Total on the tile). */
+     Brand rows and the Grand Total come from the same CDS rule (gross since 30.11.2026, so they add up).
+     Only when CONFIG.SHOW_RETURNS is true, rows are added below the brands: Gross Sales, Less: Sales Return, Net Sales.
+       DATA_NET_OF_RETURNS = false (now): gross = the sales as received, net = gross - return.
+       DATA_NET_OF_RETURNS = true  (16.11.2026 logic): net = the sales as received, gross = net + return. */
   function brandMatrix() {
     const { d, fy, pi } = STATE,
       u = unitInfo(),
@@ -762,6 +796,7 @@ sap.ui.define([], function () {
     const pair = (q, v, bold) =>
       `<td>${q == null ? "" : nfIN(q, 0)}</td><td>${v == null ? "" : money(v)}</td>`;
     const tot = (a) => sumArr(a, 0, pi);
+    const NET = CONFIG.DATA_NET_OF_RETURNS;
     let h = `<table class="dense"><thead><tr><th rowspan="2">Brand</th>${idx.map((i) => `<th colspan="2" class="grp">${mLabel(fy, i)}</th>`).join("")}<th colspan="2" class="grp">Total</th></tr>
     <tr>${[...idx, "T"].map(() => '<th class="grp">Qty</th><th>Value</th>').join("")}</tr></thead><tbody>`;
     d.brands.forEach((b) => {
@@ -770,13 +805,23 @@ sap.ui.define([], function () {
       h += `<tr><td>${b.n}</td>${idx.map((i) => pair(b.q[i], b.v[i])).join("")}${pair(t.q, t.v)}</tr>`;
     });
     if (CONFIG.SHOW_RETURNS) {
-      h += `<tr class="memo"><td>Gross Sales</td>${idx.map((i) => pair(addN(S.cq[i], S.crq[i]), addN(S.cv[i], S.crv[i]))).join("")}${pair(addN(tot(S.cq), tot(S.crq)), addN(tot(S.cv), tot(S.crv)))}</tr>`;
+      const gq = (i) => (NET ? addN(S.cq[i], S.crq[i]) : S.cq[i]),
+        gv = (i) => (NET ? addN(S.cv[i], S.crv[i]) : S.cv[i]),
+        nq = (i) => (NET ? S.cq[i] : subN(S.cq[i], S.crq[i])),
+        nv = (i) => (NET ? S.cv[i] : subN(S.cv[i], S.crv[i]));
+      const gqT = NET ? addN(tot(S.cq), tot(S.crq)) : tot(S.cq),
+        gvT = NET ? addN(tot(S.cv), tot(S.crv)) : tot(S.cv),
+        nqT = NET ? tot(S.cq) : subN(tot(S.cq), tot(S.crq)),
+        nvT = NET ? tot(S.cv) : subN(tot(S.cv), tot(S.crv));
+      h += `<tr class="memo"><td>Gross Sales</td>${idx.map((i) => pair(gq(i), gv(i))).join("")}${pair(gqT, gvT)}</tr>`;
       h += `<tr class="memo"><td>Less: Sales Return</td>${idx.map((i) => pair(S.crq[i], S.crv[i])).join("")}${pair(tot(S.crq), tot(S.crv))}</tr>`;
+      h += `<tr class="total"><td>Net Sales</td>${idx.map((i) => pair(nq(i), nv(i))).join("")}${pair(nqT, nvT)}</tr>`;
+    } else {
+      h += `<tr class="total"><td>Grand Total</td>${idx.map((i) => pair(S.cq[i], S.cv[i])).join("")}${pair(tot(S.cq), tot(S.cv))}</tr>`;
     }
-    h += `<tr class="total"><td>${CONFIG.SHOW_RETURNS ? "Net Sales (Grand Total)" : "Grand Total"}</td>${idx.map((i) => pair(S.cq[i], S.cv[i])).join("")}${pair(tot(S.cq), tot(S.cv))}</tr>`;
     openModal(
       `Brand-wise Sales`,
-      `${range(pi)} · Qty in numbers · Value in ${u.name} · brand rows are net of sales returns`,
+      `${range(pi)} · Qty in numbers · Value in ${u.name} · ${NET ? "brand rows are net of sales returns" : "gross sales, returns not deducted"}`,
       h + "</tbody></table>",
     );
   }
