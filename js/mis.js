@@ -125,7 +125,7 @@ sap.ui.define([], function () {
    ===================================================================== */
   const CONFIG = {
     ODATA_VERSION: "v4", // 'v2' -> d.results | 'v4' -> value
-    SHOW_RETURNS: false, // false = sales return rows are hidden in the popups; true = show them (see CHANGE LOG 30 Nov 2026)
+    SHOW_RETURNS: true, // false = sales return rows are hidden in the popups; true = show them (see CHANGE LOG 30 Nov 2026)
     DATA_NET_OF_RETURNS: false, // false = Qty / Value from the CDS are GROSS (DocKind S only, since 30.11.2026);
     //                             true  = they are NET (sales minus returns, the 16.11.2026 logic). Must match the CDS views
     //                             ZI_MIS_SalesMonth / ZI_MIS_BrandSales. Only used by the return memo rows of the popups.
