@@ -1,5 +1,5 @@
 {
-  "version": "6a4fbe717f2a",
+  "version": "5613e9488a7a",
   "minApk": 4,
   "files": [
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/mis.js",
-      "sha256": "80c866155fcd4b3e74a915455146b6068d2cbf3f0cd0d712548d4aaf566b0d86",
-      "size": 60782
+      "sha256": "066832ae8870967d474b0770eec7499d09f0d7ce7c593b72e6d67ca7fce80c99",
+      "size": 60768
     },
     {
       "path": "js/zfidash.js",

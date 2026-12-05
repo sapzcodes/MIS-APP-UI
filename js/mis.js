@@ -131,10 +131,10 @@
    Reason: customer wants these buckets. Data: new MIS-only table functions ZFI_TF_CUST_AGEING_MIS / ZFI_TF_VENDOR_AGEING_MIS
    (thresholds 30/45/60/90/120), TR PSDK910956. Debtors now return B1..B7 (B6 >120, B7 Adv / PDC), creditors B1..B6.
 
-      CHANGE LOG (05 Dec 2026):
-   1. Purchase & Expenses Total row fixed: finish() summed sumArr(..., 0, 0) = first expense row only. Now sums all rows per month.
-   2. New "PDF" button in the header: downloads the whole page as A4 portrait PDF (exportPdf, html2canvas + jsPDF loaded
-      from libs/html2canvas.min.js and libs/jspdf.umd.min.js). Layout unchanged; page is captured as rendered.
+        2. New "PDF" button in the header: downloads the whole page as ONE-page PDF, sized exactly like the report (no A4 slicing).
+      exportPdf uses html2canvas with foreignObjectRendering: true (browser paints the text, so letter spacing matches the screen;
+      the default renderer distorted it) and a PNG image (JPEG blurred text). Falls back to the standard render if the
+      browser cannot do it. Libs from libs/html2canvas.min.js and libs/jspdf.umd.min.js.
    ------------------------------------------------------------------------------------------------- */
 
 sap.ui.define([], function () {
@@ -1073,54 +1073,49 @@ sap.ui.define([], function () {
         loadLib("jspdf.umd.min.js", () => window.jspdf),
       ]);
       const { jsPDF } = jspdfNs;
+      const isClear = (c) =>
+        !c || c === "transparent" || c === "rgba(0, 0, 0, 0)";
       let bg = getComputedStyle(root).backgroundColor;
-      if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)")
-        bg = getComputedStyle(document.body).backgroundColor;
-      if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)")
-        bg = "#ffffff";
+      if (isClear(bg)) bg = getComputedStyle(document.body).backgroundColor;
+      if (isClear(bg)) bg = "#ffffff";
 
-      const w = root.scrollWidth,
-        h = root.scrollHeight;
-      const scale = Math.min(2, 14000 / h); // keep the canvas inside mobile WebView limits
-      const canvas = await h2c(root, {
-        scale,
-        backgroundColor: bg,
-        useCORS: true,
-        logging: false,
-        windowWidth: w,
-        scrollX: 0,
-        scrollY: -window.scrollY,
-      });
-
-      const pdf = new jsPDF({
-        orientation: "portrait",
-        unit: "mm",
-        format: "a4",
-      });
-      const PW = 210,
-        PH = 297,
-        M = 8;
-      const ratio = (PW - 2 * M) / canvas.width; // mm per canvas px
-      const slicePx = Math.floor((PH - 2 * M) / ratio); // canvas px that fit on one page
-      for (let y = 0, p = 0; y < canvas.height; y += slicePx, p++) {
-        const hPx = Math.min(slicePx, canvas.height - y);
-        const part = document.createElement("canvas");
-        part.width = canvas.width;
-        part.height = hPx;
-        const ctx = part.getContext("2d");
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, part.width, part.height);
-        ctx.drawImage(canvas, 0, y, canvas.width, hPx, 0, 0, canvas.width, hPx);
-        if (p > 0) pdf.addPage();
-        pdf.addImage(
-          part.toDataURL("image/jpeg", 0.95),
-          "JPEG",
-          M,
-          M,
-          PW - 2 * M,
-          hPx * ratio,
-        );
+      const w = Math.ceil(root.scrollWidth),
+        h = Math.ceil(root.scrollHeight);
+      const scale = Math.min(2, 14000 / h); // stay inside mobile WebView canvas limits
+      const shot = (fo) =>
+        h2c(root, {
+          scale,
+          backgroundColor: bg,
+          useCORS: true,
+          logging: false,
+          foreignObjectRendering: fo, // true = browser paints the text itself, so spacing is exact
+          width: w,
+          height: h,
+          windowWidth: w,
+          windowHeight: h,
+          scrollX: 0,
+          scrollY: -window.scrollY,
+        });
+      let canvas;
+      try {
+        canvas = await shot(true);
+        canvas.toDataURL("image/png", 1); // throws if the canvas is tainted
+      } catch (err) {
+        console.warn("foreignObject render failed, using standard render", err);
+        canvas = await shot(false);
       }
+
+      /* ONE page, sized exactly like the report (1 css px = 0.2646 mm), no margins, no slicing */
+      const mm = 0.264583;
+      const pw = w * mm,
+        ph = h * mm;
+      const pdf = new jsPDF({
+        orientation: pw > ph ? "landscape" : "portrait",
+        unit: "mm",
+        format: [pw, ph],
+        compress: true,
+      });
+      pdf.addImage(canvas.toDataURL("image/png", 1), "PNG", 0, 0, pw, ph);
       const { co, fy, pi } = STATE;
       pdf.save(
         `MIS_Report_${co}_${fy}_${MONTHS[pi]}_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}.pdf`,
