@@ -130,6 +130,11 @@
    The Receivable popup shows 91-120 and Above 120 separately, plus Adv / PDC.
    Reason: customer wants these buckets. Data: new MIS-only table functions ZFI_TF_CUST_AGEING_MIS / ZFI_TF_VENDOR_AGEING_MIS
    (thresholds 30/45/60/90/120), TR PSDK910956. Debtors now return B1..B7 (B6 >120, B7 Adv / PDC), creditors B1..B6.
+
+      CHANGE LOG (05 Dec 2026):
+   1. Purchase & Expenses Total row fixed: finish() summed sumArr(..., 0, 0) = first expense row only. Now sums all rows per month.
+   2. New "PDF" button in the header: downloads the whole page as A4 portrait PDF (exportPdf, html2canvas + jsPDF loaded
+      from libs/html2canvas.min.js and libs/jspdf.umd.min.js). Layout unchanged; page is captured as rendered.
    ------------------------------------------------------------------------------------------------- */
 
 sap.ui.define([], function () {
@@ -289,12 +294,9 @@ sap.ui.define([], function () {
     if (!d.purchase.total) d.purchase.total = {};
     if (!d.purchase.total.v)
       d.purchase.total.v = MONTHS.map((_, i) =>
-        sumArr(
-          d.purchase.rows.map((r) => r.v[i]),
-          0,
-          0,
-        ),
+        sumArr(d.purchase.rows.map((r) => r.v[i])),
       );
+
     d.name = name;
     d.lastIdx = d.sales.cv.reduce((l, v, i) => (v != null ? i : l), -1);
     return d;
@@ -1020,6 +1022,119 @@ sap.ui.define([], function () {
   }
 
   /* =====================================================================
+   6c. DOWNLOAD WHOLE PAGE AS PDF (A4 portrait)
+   Uses html2canvas + jsPDF from the app's libs/ folder (same approach as SheetJS).
+   ===================================================================== */
+  const libCache = {};
+  function loadLib(file, getGlobal) {
+    if (getGlobal()) return Promise.resolve(getGlobal());
+    if (libCache[file]) return libCache[file];
+    libCache[file] = new Promise((resolve, reject) => {
+      const src =
+        window.sap && sap.ui && sap.ui.require && sap.ui.require.toUrl
+          ? sap.ui.require.toUrl("zmisreport/libs/" + file)
+          : "libs/" + file;
+      const hadDefine =
+        typeof window.define === "function" && window.define.amd;
+      const savedAmd = hadDefine ? window.define.amd : undefined;
+      const restore = () => {
+        if (hadDefine) window.define.amd = savedAmd;
+      };
+      if (hadDefine) window.define.amd = undefined; // UMD must set the global, not register as AMD
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = () => {
+        restore();
+        getGlobal()
+          ? resolve(getGlobal())
+          : reject(new Error(file + " missing"));
+      };
+      s.onerror = () => {
+        restore();
+        delete libCache[file];
+        reject(new Error("Could not load " + src));
+      };
+      document.head.appendChild(s);
+    });
+    return libCache[file];
+  }
+
+  async function exportPdf() {
+    if (!STATE)
+      return showBanner("Load the report first, then download the PDF.");
+    closeModal();
+    const btn = $("pdf"),
+      label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Preparing…";
+    try {
+      const [h2c, jspdfNs] = await Promise.all([
+        loadLib("html2canvas.min.js", () => window.html2canvas),
+        loadLib("jspdf.umd.min.js", () => window.jspdf),
+      ]);
+      const { jsPDF } = jspdfNs;
+      let bg = getComputedStyle(root).backgroundColor;
+      if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)")
+        bg = getComputedStyle(document.body).backgroundColor;
+      if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)")
+        bg = "#ffffff";
+
+      const w = root.scrollWidth,
+        h = root.scrollHeight;
+      const scale = Math.min(2, 14000 / h); // keep the canvas inside mobile WebView limits
+      const canvas = await h2c(root, {
+        scale,
+        backgroundColor: bg,
+        useCORS: true,
+        logging: false,
+        windowWidth: w,
+        scrollX: 0,
+        scrollY: -window.scrollY,
+      });
+
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+      });
+      const PW = 210,
+        PH = 297,
+        M = 8;
+      const ratio = (PW - 2 * M) / canvas.width; // mm per canvas px
+      const slicePx = Math.floor((PH - 2 * M) / ratio); // canvas px that fit on one page
+      for (let y = 0, p = 0; y < canvas.height; y += slicePx, p++) {
+        const hPx = Math.min(slicePx, canvas.height - y);
+        const part = document.createElement("canvas");
+        part.width = canvas.width;
+        part.height = hPx;
+        const ctx = part.getContext("2d");
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, part.width, part.height);
+        ctx.drawImage(canvas, 0, y, canvas.width, hPx, 0, 0, canvas.width, hPx);
+        if (p > 0) pdf.addPage();
+        pdf.addImage(
+          part.toDataURL("image/jpeg", 0.95),
+          "JPEG",
+          M,
+          M,
+          PW - 2 * M,
+          hPx * ratio,
+        );
+      }
+      const { co, fy, pi } = STATE;
+      pdf.save(
+        `MIS_Report_${co}_${fy}_${MONTHS[pi]}_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}.pdf`,
+      );
+    } catch (e) {
+      console.error(e);
+      showBanner("Could not create the PDF: " + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  /* =====================================================================
    7. WIRING
    ===================================================================== */
   const ACTIONS = {
@@ -1196,6 +1311,7 @@ sap.ui.define([], function () {
     fillPeriods();
     $("fy").onchange = () => fillPeriods(+$("period").value);
     $("go").onclick = refresh;
+    $("pdf").onclick = exportPdf;
 
     const onUnit = () => {
       syncUnitSeg();
@@ -1234,6 +1350,7 @@ sap.ui.define([], function () {
       <option value="abs">Absolute</option>
     </select>
     <button class="btn-go" id="go">Go</button>
+    <button class="btn-go" id="pdf" title="Download the whole page as PDF (A4 portrait)" data-html2canvas-ignore="true">PDF</button>
   </div>
 </header>
 
