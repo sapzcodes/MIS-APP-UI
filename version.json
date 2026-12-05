@@ -1,5 +1,5 @@
 {
-  "version": "e88349881ce4",
+  "version": "6a4fbe717f2a",
   "minApk": 4,
   "files": [
     {
@@ -61,6 +61,16 @@
       "path": "js/zfidash.js",
       "sha256": "079ea5bc6fe6649da0340617ab983691deb5f7980e90b14c08c396885860e8f8",
       "size": 988
+    },
+    {
+      "path": "libs/html2canvas.min.js",
+      "sha256": "e87e550794322e574a1fda0c1549a3c70dae5a93d9113417a429016838eab8cb",
+      "size": 198689
+    },
+    {
+      "path": "libs/jspdf.umd.min.js",
+      "sha256": "85ba2cc3ff858a20fa49fe6e457bec863ea40b55a9f3725e58a940e62f6f61a4",
+      "size": 365730
     },
     {
       "path": "libs/xlsx.full.min.js",
