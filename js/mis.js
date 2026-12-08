@@ -135,6 +135,14 @@
       exportPdf uses html2canvas with foreignObjectRendering: true (browser paints the text, so letter spacing matches the screen;
       the default renderer distorted it) and a PNG image (JPEG blurred text). Falls back to the standard render if the
       browser cannot do it. Libs from libs/html2canvas.min.js and libs/jspdf.umd.min.js.
+         CHANGE LOG (08 Dec 2026):
+   1. Period dropdown no longer offers months after the current month. In the current FY it stops at the running month;
+      the previous FY still shows all 12. Done in fillPeriods() (max index = (month + 9) % 12 for FY_LIST[0], else 11).
+      Switching FY keeps the selected month but clamps it to the allowed maximum.
+   2. A month with no sales rows no longer shows the "No data available" error. refresh() steps back month by month
+      to the latest month that has data, selects that month in the dropdown and renders it.
+      The error banner now appears only when the whole FY has no data up to the selected month.
+      Reason: early in a month the CDS has no rows yet, and the customer wants to see the last available month instead of an error.
    ------------------------------------------------------------------------------------------------- */
 
 sap.ui.define([], function () {
@@ -1159,21 +1167,24 @@ sap.ui.define([], function () {
     try {
       const d = await loadData(co, fy);
       if (my !== reqSeq || root !== r0) return; // stale response / view re-mounted meanwhile
-      if (!d || d.sales.cv[pi] == null) {
+
+      /* selected month has no sales rows -> fall back to the latest earlier month that has data */
+      let p = pi;
+      while (p > 0 && (!d || d.sales.cv[p] == null)) p--;
+
+      if (!d || d.sales.cv[p] == null) {
         const c = d && d.counts ? d.counts : {};
         showBanner(
-          `No data available for ${FULL[pi]} in FY ${fy}. Rows returned by the service for company ${co}: ` +
+          `No data available up to ${FULL[pi]} in FY ${fy}. Rows returned by the service for company ${co}: ` +
             Object.keys(c)
               .map((k) => `${k} ${c[k]}`)
-              .join(", ") +
-            (d && c.sales
-              ? ` (sales rows exist, but none for this month - try another period)`
-              : ` (ZC_MIS_SalesMonth is empty for this company / fiscal year - check the service and the data)`),
+              .join(", "),
         );
         return;
       }
+      if (p !== pi) $("period").value = String(p); // dropdown shows the month actually displayed
       showBanner("");
-      render(d, co, fy, pi);
+      render(d, co, fy, p);
     } catch (e) {
       if (my !== reqSeq || root !== r0) return;
       if (e instanceof AuthError) return showBanner(e.message);
@@ -1186,10 +1197,13 @@ sap.ui.define([], function () {
     const fy = $("fy").value,
       y0 = +fy.slice(0, 4),
       y1 = +fy.slice(5);
-    const def = keepIdx != null ? keepIdx : (_now.getMonth() + 9) % 12; // current month (fiscal index: Apr = 0 ... Mar = 11)
-    $("period").innerHTML = MONTHS.map(
-      (m, i) =>
-        `<option value="${i}" ${i === def ? "selected" : ""}>${m} ${i < 9 ? y0 : y1}</option>`,
+    const cur = (_now.getMonth() + 9) % 12; // current month (fiscal index: Apr = 0 ... Mar = 11)
+    const max = fy === FY_LIST[0] ? cur : 11; // current FY: nothing after the running month; previous FY: all 12
+    const def = Math.min(keepIdx != null ? keepIdx : cur, max);
+    $("period").innerHTML = MONTHS.map((m, i) =>
+      i > max
+        ? ""
+        : `<option value="${i}" ${i === def ? "selected" : ""}>${m} ${i < 9 ? y0 : y1}</option>`,
     ).join("");
   }
 
